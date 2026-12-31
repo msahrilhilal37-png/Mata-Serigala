@@ -15,7 +15,7 @@ import java.time.Instant
 import java.util.Locale
 import kotlin.concurrent.thread
 
-data class Candle(val time: Long, val o: Float, val h: Float, val l: Float, val c: Float)
+data class Candle(val time: Long, val o: Float, val h: Float, val l: Float, val c: Float, val buka: Boolean = false)
 
 val AKSEN = Color.rgb(225, 29, 46)
 val AKSEN_GELAP = Color.rgb(100, 8, 20)
@@ -33,18 +33,20 @@ class Grafik(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         if (data.isEmpty()) return
-        val atas = data.maxOf { it.h }
-        val bawah = data.minOf { it.l }
+        val mulai = maxOf(0, data.size - 40)
+        val lihat = data.drop(mulai)
+        val atas = lihat.maxOf { it.h }
+        val bawah = lihat.minOf { it.l }
         val rentang = (atas - bawah).coerceAtLeast(0.01f)
-        val pad = 30f
+        val pad = 55f
         fun y(v: Float) = pad + (atas - v) / rentang * (height - 2 * pad)
-        val lebar = (width - 16f) / data.size
+        val lebar = (width - 16f) / lihat.size
 
         cat.color = Color.rgb(48, 22, 26)
         cat.strokeWidth = 1f
         for (i in 1..4) canvas.drawLine(0f, height * i / 5f, width.toFloat(), height * i / 5f, cat)
 
-        data.forEachIndexed { i, k ->
+        lihat.forEachIndexed { i, k ->
             val x = 8f + lebar * i + lebar / 2
             cat.color = if (k.c >= k.o) NAIK else TURUN
             cat.strokeWidth = 3f
@@ -52,6 +54,15 @@ class Grafik(context: Context) : View(context) {
             val a = y(maxOf(k.o, k.c))
             val b = y(minOf(k.o, k.c))
             canvas.drawRect(x - lebar * 0.34f, a, x + lebar * 0.34f, maxOf(b, a + 2f), cat)
+            val tanda = arah(data, mulai + i)
+            if (tanda != 0) {
+                cat.color = if (tanda == 1) NAIK else TURUN
+                val ujung = if (tanda == 1) y(k.l) + 8f else y(k.h) - 8f
+                val dasar = ujung + tanda * 26f
+                canvas.drawPath(Path().apply {
+                    moveTo(x, ujung); lineTo(x - 14f, dasar); lineTo(x + 14f, dasar); close()
+                }, cat)
+            }
         }
 
         val akhir = y(data.last().c)
@@ -76,6 +87,7 @@ class MainActivity : Activity() {
     private lateinit var info: TextView
     private lateinit var status: TextView
     private lateinit var grafik: Grafik
+    private lateinit var sinyal: TextView
     private val tombol = mutableMapOf<String, TextView>()
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -109,6 +121,7 @@ class MainActivity : Activity() {
                 ubah.text = ""
                 info.text = ""
                 grafik.data = emptyList()
+                sinyal.text = "SINYAL: menganalisis..."
                 warnaiTombol()
                 mulai()
             }
@@ -173,10 +186,11 @@ class MainActivity : Activity() {
             setMargins(dp(4), dp(5), dp(4), dp(5))
         })
 
-        isi.addView(teks("SINYAL: BELUM DIPASANG", 15f, Color.WHITE, true).apply {
+        sinyal = teks("SINYAL: menganalisis...", 15f, Color.WHITE, true).apply {
             background = kotak(AKSEN_GELAP, PANEL, AKSEN)
             setPadding(0, dp(15), 0, dp(15))
-        }, jarak())
+        }
+        isi.addView(sinyal, jarak())
         status = teks("Menghubungkan...", 12f, REDUP)
         isi.addView(status)
 
@@ -186,6 +200,17 @@ class MainActivity : Activity() {
         akar.addView(isi)
         setContentView(akar)
         warnaiTombol()
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+        } else pantau()
+    }
+
+    private fun pantau() {
+        runCatching { startForegroundService(android.content.Intent(this, SinyalService::class.java)) }
+    }
+
+    override fun onRequestPermissionsResult(kode: Int, izin: Array<out String>, hasil: IntArray) {
+        pantau()
     }
 
     override fun onResume() {
@@ -220,7 +245,7 @@ class MainActivity : Activity() {
     }
 
     private fun ambil(s: String, t: String): List<Candle> {
-        val url = URL("https://biquote.io/api/$s/ohlc?interval=$t&limit=40")
+        val url = URL("https://biquote.io/api/$s/ohlc?interval=$t&limit=100")
         val c = url.openConnection() as HttpURLConnection
         c.connectTimeout = 8000
         c.readTimeout = 8000
@@ -233,9 +258,10 @@ class MainActivity : Activity() {
                 b.getDouble("open").toFloat(),
                 b.getDouble("high").toFloat(),
                 b.getDouble("low").toFloat(),
-                b.getDouble("close").toFloat()
+                b.getDouble("close").toFloat(),
+                b.optBoolean("isOpen")
             )
-        }.sortedBy { it.time }.takeLast(40)
+        }.sortedBy { it.time }.takeLast(100)
     }
 
     private fun tampil(data: List<Candle>) {
@@ -248,8 +274,15 @@ class MainActivity : Activity() {
         harga.text = angka(akhir.c)
         ubah.text = String.format(Locale.US, "%+.2f pada candle ini", selisih)
         ubah.setTextColor(if (selisih >= 0) NAIK else TURUN)
-        info.text = "Tertinggi ${angka(data.maxOf { it.h })}   •   Terendah ${angka(data.minOf { it.l })}"
+        info.text = "Tertinggi ${angka(data.takeLast(40).maxOf { it.h })}   •   Terendah ${angka(data.takeLast(40).minOf { it.l })}"
         grafik.data = data
+        val tutup = data.indexOfLast { !it.buka }
+        val i = (tutup downTo maxOf(0, tutup - 39)).firstOrNull { arah(data, it) != 0 }
+        sinyal.text = if (i == null) "🟡 TUNGGU" else {
+            val nama = if (arah(data, i) == 1) "BUY" else "SELL"
+            if (i == tutup) "SINYAL $nama (baru terkonfirmasi)"
+            else "🟡 TUNGGU  •  terakhir $nama, ${tutup - i} candle lalu"
+        }
         val lama = Instant.now().epochSecond - akhir.time > 900
         status.text = if (lama) "⚠ Data lama / pasar sedang tutup" else "● Data berjalan"
     }
