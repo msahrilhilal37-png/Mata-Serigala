@@ -32,5 +32,9 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Pemantauan harga untuk notifikasi sinyal" />
         </service>
+        <activity
+    android:name=".RuangChat"
+    android:exported="false"
+    android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>
