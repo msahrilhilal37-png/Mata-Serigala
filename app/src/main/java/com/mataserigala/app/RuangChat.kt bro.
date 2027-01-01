@@ -1,0 +1,174 @@
+package com.mataserigala.app
+
+import android.app.Activity
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.*
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.concurrent.thread
+
+class RuangChat : Activity() {
+    private class Lilin(val waktu: String, val h: Float, val l: Float, val c: Float, val buka: Boolean)
+
+    private val merah = Color.rgb(225, 29, 46)
+    private val gelap = Color.rgb(34, 24, 27)
+    private var simbol = "BTCUSD"
+    private var tf = "5m"
+    private lateinit var daftar: LinearLayout
+    private lateinit var gulir: ScrollView
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun bulat(warna: Int) = GradientDrawable().apply {
+        setColor(warna)
+        cornerRadius = dp(16).toFloat()
+    }
+
+    private fun teks(isi: String, ukuran: Float = 15f) = TextView(this).apply {
+        text = isi
+        textSize = ukuran
+        setTextColor(Color.WHITE)
+        setPadding(dp(12), dp(9), dp(12), dp(9))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        simbol = intent.getStringExtra("simbol") ?: simbol
+        tf = intent.getStringExtra("tf") ?: tf
+
+        val akar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            fitsSystemWindows = true
+        }
+        akar.addView(teks("←  🐺 Asisten $simbol $tf", 18f).apply {
+            setBackgroundColor(Color.rgb(100, 8, 20))
+            setOnClickListener { finish() }
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        daftar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        gulir = ScrollView(this).apply { addView(daftar) }
+        akar.addView(gulir, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val cepat = LinearLayout(this)
+        for (label in listOf("Analisa", "Support/Resistance", "Tren & RSI")) {
+            cepat.addView(teks(label, 13f).apply {
+                gravity = Gravity.CENTER
+                background = bulat(gelap)
+                setOnClickListener { kirim(label) }
+            }, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+        akar.addView(cepat)
+
+        val bawah = LinearLayout(this).apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        val kolom = EditText(this).apply {
+            hint = "Ketik pesan..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            background = bulat(gelap)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        bawah.addView(kolom, LinearLayout.LayoutParams(0, -2, 1f))
+        bawah.addView(teks("➤", 18f).apply {
+            background = bulat(merah)
+            setOnClickListener {
+                val isi = kolom.text.toString().trim()
+                if (isi.isNotEmpty()) {
+                    kolom.setText("")
+                    kirim(isi)
+                }
+            }
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        akar.addView(bawah)
+        setContentView(akar)
+        balon("Halo, gua Asisten Serigala. Pencet tombol di bawah atau ketik: analisa, support, tren.", false)
+    }
+
+    private fun balon(isi: String, saya: Boolean) {
+        val jam = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+        val b = teks("$isi\n$jam").apply {
+            background = bulat(if (saya) merah else gelap)
+            maxWidth = (resources.displayMetrics.widthPixels * 0.8f).toInt()
+        }
+        daftar.addView(b, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = if (saya) Gravity.END else Gravity.START
+            setMargins(0, dp(4), 0, dp(4))
+        })
+        gulir.post { gulir.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun kirim(pesan: String) {
+        balon(pesan, true)
+        val p = pesan.lowercase()
+        val semua = "analisa" in p || "analisis" in p
+        val sr = semua || "support" in p || "resist" in p
+        val tren = semua || "tren" in p || "rsi" in p
+        if (!sr && !tren) {
+            balon("Gua belum bisa jawab pertanyaan bebas. Coba: analisa, support, atau tren.", false)
+            return
+        }
+        thread {
+            val jawab = runCatching { hitung(sr, tren) }
+                .getOrDefault("Gagal ambil data, coba lagi ya.")
+            runOnUiThread { balon(jawab, false) }
+        }
+    }
+
+    private fun ambil(): List<Lilin> {
+        val c = URL("https://biquote.io/api/$simbol/ohlc?interval=$tf&limit=100")
+            .openConnection() as HttpURLConnection
+        c.connectTimeout = 8000
+        c.readTimeout = 8000
+        val bars = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray("bars")
+        return (0 until bars.length()).map {
+            val b = bars.getJSONObject(it)
+            Lilin(b.getString("openTime"), b.getDouble("high").toFloat(), b.getDouble("low").toFloat(),
+                b.getDouble("close").toFloat(), b.optBoolean("isOpen"))
+        }.sortedBy { it.waktu }
+    }
+
+    private fun rata(v: List<Float>, n: Int): Float {
+        var e = v.first()
+        for (x in v) e += (x - e) * 2f / (n + 1)
+        return e
+    }
+
+    private fun angkaRapi(v: Float) = String.format(Locale.US, "%,.2f", v)
+
+    private fun hitung(sr: Boolean, tren: Boolean): String {
+        val d = ambil().filter { !it.buka }
+        if (d.size < 22) return "Datanya belum cukup."
+        val tutup = d.map { it.c }
+        val hasil = StringBuilder("Harga tutup terakhir: ${angkaRapi(tutup.last())}")
+        if (tren) {
+            val cepat = rata(tutup, 9)
+            val lambat = rata(tutup, 21)
+            val arahTren = when {
+                tutup.last() > cepat && cepat > lambat -> "NAIK"
+                tutup.last() < cepat && cepat < lambat -> "TURUN"
+                else -> "BELUM JELAS"
+            }
+            val selisih = tutup.takeLast(15).zipWithNext { a, b -> b - a }
+            val total = selisih.map { Math.abs(it) }.sum()
+            val rsi = if (total == 0f) 50f else 100f * selisih.filter { it > 0 }.sum() / total
+            hasil.append("\nTren: $arahTren\nRSI: ${rsi.toInt()}")
+        }
+        if (sr) {
+            val akhir = d.takeLast(40)
+            hasil.append("\nResistance: ${angkaRapi(akhir.maxOf { it.h })}")
+            hasil.append("\nSupport: ${angkaRapi(akhir.minOf { it.l })}")
+        }
+        hasil.append("\n\nHitungan otomatis, bisa salah. Selalu pakai SL.")
+        return hasil.toString()
+    }
+}
