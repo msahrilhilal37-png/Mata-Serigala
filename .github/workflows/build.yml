@@ -10,6 +10,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KUNCI: ${{ secrets.KUNCI }}
+      SANDI: ${{ secrets.SANDI }}
     steps:
       - uses: actions/checkout@v4
 
@@ -23,6 +26,28 @@ jobs:
           gradle-version: "8.9"
 
       - run: rm -rf app/src/main && unzip -q kode.zip
+
+      - name: Pasang kunci tetap
+        run: |
+          test -n "$KUNCI" && test -n "$SANDI"
+          echo "$KUNCI" | tr -d ' \r\n' | base64 -d > app/kunci.p12
+          cat >> app/build.gradle.kts <<'EOF'
+
+          android {
+              signingConfigs {
+                  getByName("debug") {
+                      storeFile = file("kunci.p12")
+                      storeType = "pkcs12"
+                      storePassword = System.getenv("SANDI").trim()
+                      keyAlias = "mata"
+                      keyPassword = System.getenv("SANDI").trim()
+                  }
+              }
+              defaultConfig {
+                  versionCode = System.getenv("GITHUB_RUN_NUMBER").toInt()
+              }
+          }
+          EOF
 
       - run: gradle :app:assembleDebug
 
